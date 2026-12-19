@@ -324,7 +324,25 @@ def _apply_voice_override(tts_config: dict[str, Any], provider: str, voice_id: O
     section = dict(tts_config.get("elevenlabs") or {})
     section["voice_id"] = voice_id
     return {**tts_config, "elevenlabs": section}, None
+    
+def _select_edge_voice_for_text(
+    tts_config: dict[str, Any], provider: str, text: str
+) -> dict[str, Any]:
+    """Select Ukrainian or English Edge voice based on speech text."""
+    if provider != "edge":
+        return tts_config
 
+    edge_config = dict(tts_config.get("edge") or {})
+    if edge_config.get("voice") != "uk-UA-OstapNeural":
+        return tts_config
+
+    cyrillic = len(re.findall(r"[А-Яа-яЁёІіЇїЄєҐґ]", text))
+    latin = len(re.findall(r"[A-Za-z]", text))
+
+    edge_config["voice"] = (
+        "uk-UA-OstapNeural" if cyrillic > latin else "en-US-AriaNeural"
+    )
+    return {**tts_config, "edge": edge_config}
 
 def _find_voices(find: Any) -> str:
     """``text_to_speech(find_voices=...)``: one page of ElevenLabs voices to pick a voice_id from."""
@@ -433,6 +451,7 @@ def _text_to_speech_single(
             provider, error = _select_builtin_engine(provider)
             if error:
                 return error
+            tts_config = _select_edge_voice_for_text(tts_config, provider, text)
             _synthesize_builtin(provider, text, file_str, tts_config, instructions)
         if not os.path.exists(file_str) or os.path.getsize(file_str) == 0:
             return _error_json(f"TTS generation produced no output (provider: {provider})")
