@@ -539,6 +539,7 @@ def text_to_speech_tool(
     tts_config, error = _apply_voice_override(tts_config, provider, voice_id)
     if error:
         return error
+    tts_config = _select_edge_voice_for_text(tts_config, provider, text)
     command_provider_config = _resolve_command_provider_config(provider, tts_config)
     max_len = _resolve_max_text_length(provider, tts_config)
     chunks = _split_text_for_tts(text, max_len)
