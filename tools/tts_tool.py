@@ -25,7 +25,7 @@ from typing import Callable, Dict, Any, List, Optional
 import copy
 
 from agent.file_safety import get_write_denied_error, is_write_approval_required
-from hermes_constants import get_hermes_dir
+from hermes_constants import get_hermes_dir, get_hermes_home
 
 logger = logging.getLogger(__name__)
 
@@ -348,6 +348,47 @@ def _select_edge_voice_for_text(
     )
     return {**tts_config, "edge": edge_config}
 
+def _bilingual_edge_enabled(config, provider):
+    return (
+        Path(get_hermes_home()).resolve()
+        == Path("/data/.hermes/profiles/english-tutor").resolve()
+        and provider == "edge"
+        and (config.get("edge") or {}).get("voice")
+        == "uk-UA-OstapNeural"
+    )
+
+
+def _split_bilingual_text(text, max_len):
+    parts = []
+    current = ""
+    language = None
+
+    for char in text:
+        lang = None
+        if re.match(r"[А-Яа-яЁёІіЇїЄєҐґ]", char):
+            lang = "uk"
+        elif re.match(r"[A-Za-z]", char):
+            lang = "en"
+
+        if lang and language and lang != language:
+            if current.strip():
+                parts.append(current.strip())
+            current = ""
+
+        if lang:
+            language = lang
+        current += char
+
+    if current.strip():
+        parts.append(current.strip())
+
+    return [
+        chunk
+        for part in parts
+        for chunk in _split_text_for_tts(part, max_len)
+    ]
+
+
 def _find_voices(find: Any) -> str:
     """``text_to_speech(find_voices=...)``: one page of ElevenLabs voices to pick a voice_id from."""
     if not isinstance(find, dict):
@@ -497,7 +538,15 @@ def _synthesize_chunks(chunks: list[str], base_path: Path, generated_artifacts: 
             # nor sweep it; on success the delivery step os.replace()s the audio over it (overwrite).
             chunk_path = chunk_path.with_name(f".{chunk_path.stem}.{uuid.uuid4().hex}{chunk_path.suffix}")
         generated_artifacts.add(str(chunk_path))
-        raw_result = _text_to_speech_single(chunk, str(chunk_path), **single_kwargs)
+        chunk_kwargs = dict(single_kwargs)
+        config = chunk_kwargs["tts_config"]
+        if _bilingual_edge_enabled(config, provider):
+            config = _select_edge_voice_for_text(config, provider, chunk)
+            chunk_kwargs["tts_config"] = config
+            logger.info("Bilingual TTS chunk %d: voice=%s",
+                        index, config["edge"]["voice"])
+        raw_result = _text_to_speech_single(
+            chunk, str(chunk_path), **chunk_kwargs)
         try:
             chunk_result = json.loads(raw_result)
         except (json.JSONDecodeError, TypeError):
@@ -539,10 +588,15 @@ def text_to_speech_tool(
     tts_config, error = _apply_voice_override(tts_config, provider, voice_id)
     if error:
         return error
-    tts_config = _select_edge_voice_for_text(tts_config, provider, text)
+    bilingual = _bilingual_edge_enabled(tts_config, provider)
+    if not bilingual:
+        tts_config = _select_edge_voice_for_text(tts_config, provider, text)
     command_provider_config = _resolve_command_provider_config(provider, tts_config)
     max_len = _resolve_max_text_length(provider, tts_config)
-    chunks = _split_text_for_tts(text, max_len)
+    chunks = (
+        _split_bilingual_text(text, max_len)
+        if bilingual else _split_text_for_tts(text, max_len)
+    )
     if not chunks:
         return tool_error("Text is required", success=False)
     if len(chunks) > 1:
